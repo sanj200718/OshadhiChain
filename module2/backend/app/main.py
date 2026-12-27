@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from . import config
@@ -26,6 +27,16 @@ app = FastAPI(title="OshadhiChain - Module 2: QR Traceability")
 
 
 # ---------------- auth ----------------
+def find_user(db: Session, username: str):
+    """Usernames are case-insensitive and ignore stray spaces (phone keyboards add both)."""
+    return db.query(User).filter(func.lower(User.username) == username.strip().lower()).first()
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}
+
+
 @app.post("/api/auth/register")
 def register(name: str = Form(...), username: str = Form(...), password: str = Form(...),
              role: str = Form(...), db: Session = Depends(get_db)):
@@ -33,10 +44,13 @@ def register(name: str = Form(...), username: str = Form(...), password: str = F
         raise HTTPException(400, f"Role must be one of {config.ROLES}")
     if len(password) < 6:
         raise HTTPException(400, "Password must be at least 6 characters")
-    if db.query(User).filter_by(username=username).first():
+    username = username.strip()
+    if not username:
+        raise HTTPException(400, "Username is required")
+    if find_user(db, username):
         raise HTTPException(409, "Username already taken")
     salt = new_salt()
-    u = User(name=name.strip(), username=username.strip(), role=role, salt=salt, pw_hash=hash_pw(password, salt))
+    u = User(name=name.strip(), username=username, role=role, salt=salt, pw_hash=hash_pw(password, salt))
     db.add(u)
     db.commit()
     return {"id": u.id, "role": u.role}
@@ -44,7 +58,7 @@ def register(name: str = Form(...), username: str = Form(...), password: str = F
 
 @app.post("/api/auth/login")
 def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    u = db.query(User).filter_by(username=form.username).first()
+    u = find_user(db, form.username)
     if not u or hash_pw(form.password, u.salt) != u.pw_hash:
         raise HTTPException(401, "Wrong username or password")
     return {"access_token": make_token(u.id), "token_type": "bearer", "role": u.role, "name": u.name}
