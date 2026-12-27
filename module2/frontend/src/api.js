@@ -11,13 +11,15 @@ async function request(path, { method = "GET", body, auth = true } = {}) {
   const headers = {};
   const a = getAuth();
   if (auth && a) headers.Authorization = `Bearer ${a.access_token}`;
-  const res = await fetch(`/api${path}`, { method, body, headers });
+  let res;
+  try { res = await fetch(`/api${path}`, { method, body, headers }); }
+  catch { throw new Error("Cannot reach the server. Check your internet connection and that the server is running."); }
   let data = null;
   try { data = await res.json(); } catch { /* not json */ }
   if (res.status === 401 && auth) { clearAuth(); window.location.href = "/login"; }
   if (!res.ok) {
     const d = data?.detail;
-    throw new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join(", ") : "Something went wrong");
+    throw new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join(", ") : `Server error (HTTP ${res.status}). Check the server terminal for details.`);
   }
   return data;
 }
