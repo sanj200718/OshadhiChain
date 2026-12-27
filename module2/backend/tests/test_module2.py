@@ -130,3 +130,14 @@ def test_bad_inputs(actors):
     assert c.get("/api/batches/NOPE/trace").status_code == 404
     assert c.post(f"/api/batches/{bid}/handoff", data=dict(stage="t", weight_kg=5, location="x"),
                   files=dict(photo=img("roots"))).status_code == 401
+
+
+def test_login_is_case_and_space_insensitive_and_repeatable():
+    c.post("/api/auth/register", data=dict(name="Rohan", username="Rohan", password="secret1", role="trader"))
+    for u in ["rohan", "ROHAN", " rohan ", "Rohan"]:      # log out / log in again, many times
+        r = c.post("/api/auth/login", data=dict(username=u, password="secret1"))
+        assert r.status_code == 200, (u, r.text)
+        h = {"Authorization": "Bearer " + r.json()["access_token"]}
+        assert c.get("/api/batches", headers=h).status_code == 200
+    assert c.post("/api/auth/register", data=dict(name="x", username="ROHAN", password="secret1", role="trader")).status_code == 409
+    assert c.post("/api/auth/login", data=dict(username="rohan", password="wrong")).status_code == 401
