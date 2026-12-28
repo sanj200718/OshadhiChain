@@ -16,7 +16,7 @@ export default function ScoreSummary({ report, weakest, onSave, onPrint, savedNo
         <h2>Suitability score</h2>
         <p className="empty">
           Pick a location, press <b>Fetch all data</b>, and the score appears here.
-          You can also type soil pH, rainfall and temperature yourself.
+          You can also type soil pH, season rainfall and season temperature yourself.
         </p>
       </section>
     );
@@ -24,6 +24,7 @@ export default function ScoreSummary({ report, weakest, onSave, onPrint, savedNo
 
   const { prototype_score: score, category } = data;
   const busy = report.busy;
+  const missing = data.scoring_method.factors_missing;
 
   return (
     <section className={`panel tier-${category.toLowerCase()}`} aria-live="polite">
@@ -47,6 +48,10 @@ export default function ScoreSummary({ report, weakest, onSave, onPrint, savedNo
         </div>
 
         <p className="weakest">{weakest}</p>
+        {missing.length > 0 && (
+          <p className="hint">Soil texture is not set, so the score uses the other three factors.</p>
+        )}
+        <p className="hint">Crop season: {data.season.label}.</p>
       </div>
 
       <div className="actions">

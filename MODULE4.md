@@ -3,23 +3,39 @@
 One container: FastAPI serves the API under `/api` and the built React app at `/`.
 
 ## Features
-- **Analyse:** click the map or pick an example place, press Fetch all data, and the score updates live.
+- **Analyse:** search a place, pick an example, click the map or draw your plot boundary, press Fetch all data, and the score updates live.
+- **Crop season:** choose the sowing month (default August). Rainfall and temperature are averaged over the six months from then and over the 2020-2025 seasons, with a monthly chart.
+- **Soil texture, organic carbon, elevation, slope, drainage risk:** texture is scored; the rest are context.
+- **Plot boundary:** draw a polygon (up to 100 points, 500 ha). NDVI, soil and terrain are averaged over it; climate and soil moisture stay point-based.
 - **Compare:** save up to 8 locations (kept in the browser) and view them side by side.
 - **PDF report:** "Download report (PDF)" opens the print dialog; choose Save as PDF.
 
-## What the app does
-Click the map (or enter coordinates), press **Fetch all data**, and the score updates live.
-Soil pH, rainfall and temperature set the score; soil moisture and NDVI are context only
-and may be left empty (NASA SMAP has no data over dense forest, water and coasts).
-Every value can be typed over, for example with a lab soil-test pH.
+## Scoring (changed from the first prototype)
+S = 0.25 pH + 0.30 season rainfall + 0.20 season temperature + 0.25 soil texture.
+If texture is missing the other weights are rescaled. Reference ranges come from TNAU
+(pH 7.5-8.0, 500-750 mm rainfall, 20-35 C, sandy loam). High is 80 and above, moderate 60-79.9, low below 60.
+The old 35/40/25 formula and the Vellore 70.5 example no longer apply. Weights and curves are unvalidated.
+Soil moisture, NDVI, organic carbon, elevation and slope do not affect the score.
+
+## Endpoints
+`POST /api/analyze`; `GET /api/climate`, `/soil`, `/terrain`, `/ndvi`, `/soil-moisture`; `GET /health`.
+Soil, terrain and NDVI accept `plot=lng,lat;lng,lat;...`. Climate accepts `sowing_month`.
 
 | Value | Dataset | Nature | Resolution |
 |---|---|---|---|
-| Soil pH | OpenLandMap | Machine-learning model, not measured from space | 250 m |
+| Soil pH, texture, organic carbon | OpenLandMap | Machine-learning model, not measured from space | 250 m |
 | Rainfall | CHIRPS | Satellite-gridded | 5.6 km |
 | Temperature | ERA5-Land | Climate reanalysis model | 11 km |
 | Soil moisture | NASA SMAP | Satellite microwave | 9 km |
 | NDVI | Sentinel-2 | Satellite imagery | 10 m |
+| Elevation, slope | SRTM | Satellite radar | 30 m |
+
+## Check the scoring and the connection (needs your Earth Engine login)
+    cd backend
+    python scripts/check_earth_engine.py [lat lng]   # smoke-tests every lookup
+    python scripts/validate_sites.py                 # scores 9 reference sites, writes validation/validation_report.md
+The validation is a plausibility check against a few known growing and unsuitable districts,
+plus sensitivity to weight changes. It does not calibrate the model.
 
 ## Run locally
     earthengine authenticate          # once
@@ -53,6 +69,6 @@ Never commit the key file.
 ## Limits
 - Rate limits and caching are in memory, per server instance.
 - SMAP data may not cover all of 2025; the period shown after a fetch is the real coverage.
-- Data year is fixed: 2025 (NDVI: Jan–Feb 2026).
+- Climate window is 2020-2025 (NDVI: Jan-Feb 2026). The SRTM and polygon lookups have not been run against live Earth Engine yet.
 - Scores are unvalidated prototype rules.
-- OpenStreetMap's public tiles are for light use only.
+- OpenStreetMap's public tiles and Nominatim place search are for light use only.

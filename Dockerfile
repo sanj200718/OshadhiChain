@@ -10,7 +10,7 @@ WORKDIR /app
 ENV PYTHONUNBUFFERED=1
 COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY backend/main.py ./
+COPY backend/*.py ./
 COPY --from=web /web/dist ./static
 RUN useradd --create-home app
 USER app

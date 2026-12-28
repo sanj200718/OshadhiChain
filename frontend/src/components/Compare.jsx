@@ -1,13 +1,11 @@
 import { DATASETS, KEYS } from "../datasets";
 
-const SCORE_KEY = { soil_ph: "soil_ph", annual_rainfall_mm: "rainfall", avg_temp_c: "temperature" };
-
 function cell(site, key) {
+  const dataset = DATASETS[key];
   const entry = site.values[key];
-  if (!entry || entry.value == null) return "No data";
-  const unit = DATASETS[key].unit;
-  const text = `${entry.value}${unit ? ` ${unit}` : ""}`;
-  const score = SCORE_KEY[key] ? site.scores[SCORE_KEY[key]] : null;
+  if (!entry || entry.value == null || entry.value === "") return "No data";
+  const text = `${entry.value}${dataset.unit ? ` ${dataset.unit}` : ""}`;
+  const score = dataset.scored ? site.scores[dataset.reportKey] : null;
   return (
     <>
       {text}{!entry.fetched && <sup title="Entered by you">*</sup>}
@@ -22,8 +20,7 @@ export default function Compare({ sites, onOpen, onRemove, onClear, onBack }) {
       <section className="panel">
         <h2>Compare locations</h2>
         <p className="empty">
-          Nothing saved yet. Analyse a location, then choose <b>Save to comparison</b>
-          to line it up against others.
+          Nothing saved yet. Analyse a location, then choose <b>Save to comparison</b> to line it up against others.
         </p>
         <button type="button" className="btn" onClick={onBack}>Go to analysis</button>
       </section>
@@ -46,7 +43,10 @@ export default function Compare({ sites, onOpen, onRemove, onClear, onBack }) {
               {sites.map((site) => (
                 <th scope="col" key={site.id}>
                   <span className="site-name">{site.name}</span>
-                  <span className="site-coords">{site.latitude.toFixed(3)}, {site.longitude.toFixed(3)}</span>
+                  <span className="site-coords">
+                    {site.latitude.toFixed(3)}, {site.longitude.toFixed(3)}
+                    {site.areaHa ? `, ${site.areaHa.toFixed(1)} ha plot` : ""}
+                  </span>
                   <span className="site-actions">
                     <button type="button" className="textbtn" onClick={() => onOpen(site)}>Open</button>
                     <button type="button" className="textbtn" onClick={() => onRemove(site.id)}>Remove</button>
@@ -64,6 +64,10 @@ export default function Compare({ sites, onOpen, onRemove, onClear, onBack }) {
                   {site.score === best && sites.length > 1 && <span className="best-note">Highest</span>}
                 </td>
               ))}
+            </tr>
+            <tr>
+              <th scope="row">Crop season</th>
+              {sites.map((site) => <td key={site.id}>{site.season}</td>)}
             </tr>
             {KEYS.map((key) => (
               <tr key={key}>
@@ -83,7 +87,10 @@ export default function Compare({ sites, onOpen, onRemove, onClear, onBack }) {
           </tbody>
         </table>
       </div>
-      <p className="hint">* Entered by you rather than fetched. Soil pH is a modelled estimate; rainfall, temperature and soil moisture describe a wider area than one plot.</p>
+      <p className="hint">
+        * Entered by you rather than fetched. Soil pH, texture and organic carbon are modelled estimates;
+        rainfall, temperature and soil moisture describe a wider area than one plot.
+      </p>
     </section>
   );
 }

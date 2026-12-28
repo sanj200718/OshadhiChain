@@ -170,3 +170,38 @@ td.best { background: #edf6ee; }
   .report th { background: #eef2ec; }
   .report section { break-inside: avoid; }
 }
+
+/* Place search, rows, chart */
+.search { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.results { list-style: none; margin: 8px 0 0; padding: 0; border: 1px solid var(--line); border-radius: 3px; }
+.results li + li { border-top: 1px solid var(--line); }
+.results button { width: 100%; text-align: left; background: #fff; border: 0; padding: 9px 12px; cursor: pointer; font-size: 15px; }
+.results button:hover { background: var(--soft); }
+.label-like { font-weight: 600; font-size: 15px; }
+select { appearance: auto; }
+
+.chart { margin: 0 0 10px; }
+.chart svg { width: 100%; height: auto; display: block; }
+.chart figcaption { font-size: 13.5px; color: var(--muted); margin-top: 6px; }
+.chart .season-fill { fill: #e9efe6; }
+.chart .temp-band { fill: rgba(46, 107, 63, .13); stroke: #2c7a3d; stroke-dasharray: 4 3; stroke-width: 1; }
+.chart .band-label { font-size: 11px; fill: #2c5d3a; }
+.chart .grid { stroke: #e0e5de; }
+.chart .axis-line { stroke: #8a968c; }
+.chart .axis { font-size: 11px; fill: var(--muted); }
+.chart .axis-title { font-size: 11px; fill: var(--muted); font-weight: 600; }
+.chart .bar-rain { fill: #6f98bd; }
+.chart .line-temp { fill: none; stroke: #b2432a; stroke-width: 2; }
+.chart .dot-temp { fill: #b2432a; }
+.chart .month { font-size: 12px; fill: var(--muted); }
+.chart .month.on { fill: var(--text); font-weight: 700; }
+table.mini { border-collapse: collapse; font-size: 14px; margin-top: 6px; }
+.mini th, .mini td { text-align: left; padding: 3px 14px 3px 0; border-bottom: 1px solid var(--line); font-weight: 400; }
+.mini thead th { font-weight: 600; }
+.col-side .panel p.plain-text { margin-top: 8px; }
+
+@media print {
+  .report .chart svg { max-width: 100%; }
+  .report .chart details { display: none; }
+  .report .chart .season-fill { fill: #e9efe6; }
+}
