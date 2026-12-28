@@ -1,739 +1,353 @@
-﻿
-import React, { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./App.css";
 import LocationMap from "./location";
+import DataRow from "./components/DataRow";
+import ScoreSummary from "./components/ScoreSummary";
+import Compare from "./components/Compare";
+import Report from "./components/Report";
+import { request, isFilled, toNumberOrNull, validCoordinates } from "./api";
+import { DATASETS, KEYS, SCORED_KEYS, SCORED_NAMES, EMPTY_VALUES, EXAMPLES, YEAR } from "./datasets";
 
-const API_URL = "http://127.0.0.1:8000";
+const STORAGE_KEY = "oshadhichain.saved-sites";
+const MAX_SAVED = 8;
 
 const initialForm = {
   location: "Vellore, Tamil Nadu",
   latitude: "12.9165",
   longitude: "79.1325",
-  soil_ph: "7",
-  annual_rainfall_mm: "600",
-  avg_temp_c: "28",
-  soil_moisture_pct: "30",
-  ndvi: "0.5",
+  ...EMPTY_VALUES,
 };
 
+function useSavedSites() {
+  const [sites, setSites] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+    } catch {
+      return [];
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(sites));
+    } catch {
+      /* storage unavailable: comparison just lasts for this visit */
+    }
+  }, [sites]);
+  return [sites, setSites];
+}
+
 function App() {
+  const [view, setView] = useState("analyse");
   const [form, setForm] = useState(initialForm);
-  const [result, setResult] = useState(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [fetched, setFetched] = useState({}); // field -> { status, data, error }
+  const [report, setReport] = useState(null); // { data, busy, error }
+  const [geoError, setGeoError] = useState("");
+  const [savedNote, setSavedNote] = useState("");
+  const [sites, setSites] = useSavedSites();
 
-  // Sentinel-2 NDVI state
-  const [satelliteData, setSatelliteData] = useState(null);
-  const [satelliteLoading, setSatelliteLoading] = useState(false);
-  const [satelliteError, setSatelliteError] = useState("");
+  // Bumped when the site moves, so late responses for the old site are ignored.
+  const siteVersion = useRef(0);
+  const reportVersion = useRef(0);
 
-  // CHIRPS rainfall state
-  const [rainfallData, setRainfallData] = useState(null);
-  const [rainfallLoading, setRainfallLoading] = useState(false);
-  const [rainfallError, setRainfallError] = useState("");
-
-  // ERA5-Land temperature state
-  const [temperatureData, setTemperatureData] = useState(null);
-  const [temperatureLoading, setTemperatureLoading] = useState(false);
-  const [temperatureError, setTemperatureError] = useState("");
-
-  // NASA SMAP surface soil moisture state
-  const [soilMoistureData, setSoilMoistureData] = useState(null);
-  const [soilMoistureLoading, setSoilMoistureLoading] = useState(false);
-  const [soilMoistureError, setSoilMoistureError] = useState("");
+  // New coordinates invalidate every environmental value, typed or fetched.
+  function moveSite(changes) {
+    siteVersion.current += 1;
+    setFetched({});
+    setGeoError("");
+    setSavedNote("");
+    setForm((previous) => ({ ...previous, ...EMPTY_VALUES, ...changes }));
+  }
 
   function update(event) {
     const { name, value } = event.target;
+    setSavedNote("");
+    if (name === "latitude" || name === "longitude") moveSite({ [name]: value });
+    else setForm((previous) => ({ ...previous, [name]: value }));
+  }
 
-    setForm((previous) => ({
-      ...previous,
-      [name]: value,
-    }));
+  function pickOnMap(latitude, longitude) {
+    const lat = latitude.toFixed(5);
+    const lng = longitude.toFixed(5);
+    moveSite({ latitude: lat, longitude: lng, location: `Selected point (${lat}, ${lng})` });
+  }
 
-    // Clear previously retrieved data if coordinates change.
-    if (name === "latitude" || name === "longitude") {
-      setSatelliteData(null);
-      setSatelliteError("");
+  function useMyLocation() {
+    if (!navigator.geolocation) {
+      setGeoError("This browser cannot share your location. Click the map instead.");
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) =>
+        moveSite({ latitude: coords.latitude.toFixed(5), longitude: coords.longitude.toFixed(5), location: "My location" }),
+      () => setGeoError("Location access was blocked. Click the map instead.")
+    );
+  }
 
-      setRainfallData(null);
-      setRainfallError("");
+  async function fetchDataset(key, coords = form) {
+    const dataset = DATASETS[key];
+    const version = siteVersion.current;
+    const set = (state) => setFetched((previous) => ({ ...previous, [key]: state }));
 
-      setTemperatureData(null);
-      setTemperatureError("");
+    if (!validCoordinates(coords)) {
+      set({ status: "error", error: "Enter valid latitude and longitude first." });
+      return;
+    }
+    set({ status: "loading" });
 
-      setSoilMoistureData(null);
-      setSoilMoistureError("");
+    const params = new URLSearchParams({
+      latitude: coords.latitude,
+      longitude: coords.longitude,
+      ...(dataset.year && { year: YEAR }),
+    });
+
+    try {
+      const data = await request(`${dataset.path}?${params}`);
+      if (version !== siteVersion.current) return;
+      set({ status: "ok", data });
+      setForm((previous) => ({ ...previous, [key]: String(data[dataset.resultKey]) }));
+    } catch (err) {
+      if (version === siteVersion.current) set({ status: "error", error: err.message });
     }
   }
 
-  // Fetch Sentinel-2 NDVI
-  async function fetchSatelliteNDVI() {
-    setSatelliteLoading(true);
-    setSatelliteError("");
-    setSatelliteData(null);
-    setError("");
+  const fetchAll = (coords = form) => KEYS.forEach((key) => fetchDataset(key, coords));
+  const anyLoading = KEYS.some((key) => fetched[key]?.status === "loading");
 
-    try {
-      const latitude = Number(form.latitude);
-      const longitude = Number(form.longitude);
-
-      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
-        throw new Error("Please enter valid latitude and longitude.");
-      }
-
-      const params = new URLSearchParams({
-        latitude: String(latitude),
-        longitude: String(longitude),
-      });
-
-      const response = await fetch(
-        `${API_URL}/satellite-ndvi?${params.toString()}`
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          typeof data.detail === "string"
-            ? data.detail
-            : "Could not retrieve satellite data."
-        );
-      }
-
-      setSatelliteData(data);
-
-      // Automatically populate the NDVI field.
-      setForm((previous) => ({
-        ...previous,
-        ndvi: String(data.ndvi),
-      }));
-    } catch (err) {
-      setSatelliteError(
-        err.message || "Could not connect to the satellite API."
-      );
-    } finally {
-      setSatelliteLoading(false);
-    }
+  function chooseExample(event) {
+    const example = EXAMPLES[Number(event.target.value)];
+    if (!example) return;
+    const coords = { latitude: String(example.latitude), longitude: String(example.longitude) };
+    moveSite({ ...coords, location: example.name });
+    fetchAll(coords);
   }
 
-  // Fetch CHIRPS annual rainfall
-  async function fetchRainfall() {
-    setRainfallLoading(true);
-    setRainfallError("");
-    setRainfallData(null);
-    setError("");
-
-    try {
-      const latitude = Number(form.latitude);
-      const longitude = Number(form.longitude);
-
-      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
-        throw new Error("Please enter valid latitude and longitude.");
-      }
-
-      const params = new URLSearchParams({
-        latitude: String(latitude),
-        longitude: String(longitude),
-        year: "2025",
-      });
-
-      const response = await fetch(
-        `${API_URL}/satellite-rainfall?${params.toString()}`
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          typeof data.detail === "string"
-            ? data.detail
-            : "Could not retrieve rainfall data."
-        );
-      }
-
-      setRainfallData(data);
-
-      // Automatically populate annual rainfall.
-      setForm((previous) => ({
-        ...previous,
-        annual_rainfall_mm: String(data.annual_rainfall_mm),
-      }));
-    } catch (err) {
-      setRainfallError(
-        err.message || "Could not connect to the rainfall API."
-      );
-    } finally {
-      setRainfallLoading(false);
-    }
+  // A source is only credited while the field still holds the fetched value.
+  function sourceOf(key) {
+    const data = fetched[key]?.data;
+    return data && form[key] === String(data[DATASETS[key].resultKey]) ? data : null;
   }
 
-  // Fetch ERA5-Land annual mean temperature
-  async function fetchTemperature() {
-    setTemperatureLoading(true);
-    setTemperatureError("");
-    setTemperatureData(null);
-    setError("");
-
-    try {
-      const latitude = Number(form.latitude);
-      const longitude = Number(form.longitude);
-
-      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
-        throw new Error("Please enter valid latitude and longitude.");
+  // The report recalculates whenever a valid set of inputs changes.
+  const ready =
+    validCoordinates(form) && form.location.trim() !== "" && SCORED_KEYS.every((k) => isFilled(form[k]));
+  const body = ready
+    ? {
+        location: form.location.trim(),
+        latitude: Number(form.latitude),
+        longitude: Number(form.longitude),
+        soil_ph: Number(form.soil_ph),
+        annual_rainfall_mm: Number(form.annual_rainfall_mm),
+        avg_temp_c: Number(form.avg_temp_c),
+        soil_moisture_pct: toNumberOrNull(form.soil_moisture_pct),
+        ndvi: toNumberOrNull(form.ndvi),
       }
+    : null;
+  const bodyKey = body && JSON.stringify(body);
 
-      const params = new URLSearchParams({
-        latitude: String(latitude),
-        longitude: String(longitude),
-        year: "2025",
-      });
-
-      const response = await fetch(
-        `${API_URL}/satellite-temperature?${params.toString()}`
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          typeof data.detail === "string"
-            ? data.detail
-            : "Could not retrieve temperature data."
-        );
-      }
-
-      setTemperatureData(data);
-
-      // Automatically populate average temperature.
-      setForm((previous) => ({
-        ...previous,
-        avg_temp_c: String(data.annual_mean_temperature_c),
-      }));
-    } catch (err) {
-      setTemperatureError(
-        err.message || "Could not connect to the temperature API."
-      );
-    } finally {
-      setTemperatureLoading(false);
+  useEffect(() => {
+    if (!bodyKey) {
+      reportVersion.current += 1;
+      setReport(null);
+      return undefined;
     }
+    const id = ++reportVersion.current;
+    setReport((previous) => ({ ...previous, busy: true, error: null }));
+    const timer = setTimeout(async () => {
+      try {
+        const data = await request("analyze", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: bodyKey,
+        });
+        if (id === reportVersion.current) setReport({ data, busy: false });
+      } catch (err) {
+        if (id === reportVersion.current) setReport({ error: err.message, busy: false });
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [bodyKey]);
+
+  const data = report?.data;
+  let weakest = "";
+  if (data) {
+    const low = SCORED_KEYS.map((k) => DATASETS[k].reportKey)
+      .map((name) => [name, data.parameter_scores[name]])
+      .filter(([, score]) => score < 80)
+      .sort((a, b) => a[1] - b[1]);
+    weakest = low.length
+      ? `Held back by ${low.map(([name, score]) => `${SCORED_NAMES[name]} (${score.toFixed(0)}/100)`).join(" and ")}.`
+      : "Soil pH, rainfall and temperature are all in or near their preferred ranges.";
   }
 
-  // Fetch NASA SMAP annual mean surface soil moisture
-  async function fetchSoilMoisture() {
-    setSoilMoistureLoading(true);
-    setSoilMoistureError("");
-    setSoilMoistureData(null);
-    setError("");
-
-    try {
-      const latitude = Number(form.latitude);
-      const longitude = Number(form.longitude);
-
-      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
-        throw new Error("Please enter valid latitude and longitude.");
-      }
-
-      const params = new URLSearchParams({
-        latitude: String(latitude),
-        longitude: String(longitude),
-        year: "2025",
-      });
-
-      const response = await fetch(
-        `${API_URL}/satellite-soil-moisture?${params.toString()}`
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          typeof data.detail === "string"
-            ? data.detail
-            : "Could not retrieve soil moisture data."
-        );
-      }
-
-      setSoilMoistureData(data);
-
-      // Automatically populate the surface soil moisture field.
-      setForm((previous) => ({
-        ...previous,
-        soil_moisture_pct: String(data.soil_moisture_pct),
-      }));
-    } catch (err) {
-      setSoilMoistureError(
-        err.message || "Could not connect to the soil moisture API."
-      );
-    } finally {
-      setSoilMoistureLoading(false);
-    }
+  function saveSite() {
+    if (!data) return;
+    const entry = {
+      id: Date.now(),
+      name: form.location.trim(),
+      latitude: Number(form.latitude),
+      longitude: Number(form.longitude),
+      savedAt: new Date().toISOString(),
+      score: data.prototype_score,
+      category: data.category,
+      scores: data.parameter_scores,
+      values: Object.fromEntries(
+        KEYS.map((k) => [k, { value: toNumberOrNull(form[k]), fetched: Boolean(sourceOf(k)) }])
+      ),
+    };
+    setSites((previous) => [entry, ...previous].slice(0, MAX_SAVED));
+    setSavedNote(`Saved. You can keep up to ${MAX_SAVED} locations.`);
   }
 
-  // Analyze land suitability
-  async function analyze(event) {
-    event.preventDefault();
-    setLoading(true);
-    setError("");
-    setResult(null);
+  function openSite(site) {
+    siteVersion.current += 1;
+    setFetched({});
+    setSavedNote("");
+    setForm({
+      location: site.name,
+      latitude: String(site.latitude),
+      longitude: String(site.longitude),
+      ...Object.fromEntries(KEYS.map((k) => [k, site.values[k].value == null ? "" : String(site.values[k].value)])),
+    });
+    setView("analyse");
+  }
 
-    try {
-      const response = await fetch(`${API_URL}/analyze`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...form,
-          latitude: Number(form.latitude),
-          longitude: Number(form.longitude),
-          soil_ph: Number(form.soil_ph),
-          annual_rainfall_mm: Number(form.annual_rainfall_mm),
-          avg_temp_c: Number(form.avg_temp_c),
-          soil_moisture_pct: Number(form.soil_moisture_pct),
-          ndvi: Number(form.ndvi),
-        }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(
-          data.detail?.[0]?.msg || "Could not analyze the inputs."
-        );
-      }
-
-      setResult(data);
-    } catch (err) {
-      setError(
-        err.message || "Cannot reach the backend. Is it running?"
-      );
-    } finally {
-      setLoading(false);
-    }
+  function printReport() {
+    const previous = document.title;
+    document.title = `OshadhiChain report - ${form.location}`;
+    window.print();
+    document.title = previous;
   }
 
   return (
-    <main className="app">
-      <header className="header">
-        <div className="brand-icon">O</div>
-        <div>
-          <h1>OshadhiChain</h1>
-          <p>Satellite-Based Soil Suitability Analysis</p>
-        </div>
-        <span className="status">PROTOTYPE</span>
-      </header>
-
-      <section className="hero">
-        <p className="eyebrow">SMART CULTIVATION PLANNING</p>
-        <h2>
-          Find the right conditions
-          <br />
-          for medicinal herbs.
-        </h2>
-        <p>
-          Explore land suitability using environmental parameters
-          and satellite-derived vegetation information.
-        </p>
-      </section>
-
-      <div className="layout">
-        <form className="panel" onSubmit={analyze}>
-          <h3>Land details</h3>
-          <p className="muted">
-            Enter the location and environmental parameters.
-          </p>
-
-          <label>
-            Location name
-            <input
-              name="location"
-              value={form.location}
-              onChange={update}
-              required
-            />
-          </label>
-
-          <div className="two">
-            <label>
-              Latitude
-              <input
-                name="latitude"
-                type="number"
-                step="any"
-                value={form.latitude}
-                onChange={update}
-                min="-90"
-                max="90"
-                required
-              />
-            </label>
-
-            <label>
-              Longitude
-              <input
-                name="longitude"
-                type="number"
-                step="any"
-                value={form.longitude}
-                onChange={update}
-                min="-180"
-                max="180"
-                required
-              />
-            </label>
+    <>
+      <div className="screen">
+        <header className="topbar">
+          <div className="topbar-inner">
+            <div className="brand">
+              <span className="brand-name">OshadhiChain</span>
+              <span className="brand-sub">Module 4: soil suitability for Ashwagandha</span>
+            </div>
+            <nav aria-label="Sections">
+              <button type="button" className={view === "analyse" ? "tab on" : "tab"} onClick={() => setView("analyse")}>
+                Analyse
+              </button>
+              <button type="button" className={view === "compare" ? "tab on" : "tab"} onClick={() => setView("compare")}>
+                Compare{sites.length > 0 ? ` (${sites.length})` : ""}
+              </button>
+            </nav>
           </div>
+        </header>
 
-          {/* NDVI */}
-          <button
-            type="button"
-            onClick={fetchSatelliteNDVI}
-            disabled={satelliteLoading}
-          >
-            {satelliteLoading
-              ? "Fetching satellite data..."
-              : "Fetch Satellite NDVI"}
-          </button>
-
-          {satelliteError && (
-            <p className="error">{satelliteError}</p>
-          )}
-
-          {satelliteData && (
-            <div className="satellite-info">
-              <h4>Satellite data retrieved successfully</h4>
-              <p>
-                <strong>NDVI:</strong>{" "}
-                {Number(satelliteData.ndvi).toFixed(4)}
-              </p>
-              <p>
-                <strong>Images analysed:</strong>{" "}
-                {satelliteData.satellite_images}
-              </p>
-              <p>
-                <strong>Source:</strong> Sentinel-2
-              </p>
-              <p>
-                <strong>Period:</strong> {satelliteData.period}
-              </p>
-              <p className="hint">
-                Real satellite-derived vegetation data.
-              </p>
-            </div>
-          )}
-
-          {/* Soil pH */}
-          <label>
-            Soil pH
-            <input
-              name="soil_ph"
-              type="number"
-              step="any"
-              value={form.soil_ph}
-              onChange={update}
-              min="0"
-              max="14"
-              required
-            />
-          </label>
-
-          {/* Rainfall */}
-          <label>
-            Annual rainfall (mm)
-            <input
-              name="annual_rainfall_mm"
-              type="number"
-              step="any"
-              value={form.annual_rainfall_mm}
-              onChange={update}
-              min="0"
-              max="10000"
-              required
-            />
-          </label>
-
-          <button
-            type="button"
-            onClick={fetchRainfall}
-            disabled={rainfallLoading}
-          >
-            {rainfallLoading
-              ? "Fetching rainfall data..."
-              : "Fetch Rainfall Data"}
-          </button>
-
-          {rainfallError && (
-            <p className="error">{rainfallError}</p>
-          )}
-
-          {rainfallData && (
-            <div className="satellite-info">
-              <h4>Rainfall data retrieved successfully</h4>
-              <p>
-                <strong>Annual rainfall:</strong>{" "}
-                {Number(rainfallData.annual_rainfall_mm).toFixed(2)} mm
-              </p>
-              <p>
-                <strong>Year:</strong> {rainfallData.year}
-              </p>
-              <p>
-                <strong>Source:</strong> CHIRPS Daily
-              </p>
-              <p>
-                <strong>Daily images:</strong>{" "}
-                {rainfallData.daily_images_used}
-              </p>
-              <p>
-                <strong>Spatial resolution:</strong>{" "}
-                {rainfallData.spatial_resolution_m} m
-              </p>
-              <p className="hint">
-                Satellite-derived gridded rainfall estimate.
-              </p>
-            </div>
-          )}
-
-          {/* Temperature and soil moisture */}
-          <div className="two">
-            <label>
-              Average temperature (°C)
-              <input
-                name="avg_temp_c"
-                type="number"
-                step="any"
-                value={form.avg_temp_c}
-                onChange={update}
-                min="-20"
-                max="60"
-                required
-              />
-            </label>
-
-            <label>
-              Surface soil moisture (volumetric %)
-              <input
-                name="soil_moisture_pct"
-                type="number"
-                step="any"
-                value={form.soil_moisture_pct}
-                onChange={update}
-                min="0"
-                max="100"
-                required
-              />
-            </label>
-          </div>
-
-          <button
-            type="button"
-            onClick={fetchTemperature}
-            disabled={temperatureLoading}
-          >
-            {temperatureLoading
-              ? "Fetching temperature data..."
-              : "Fetch Temperature Data"}
-          </button>
-
-          {temperatureError && (
-            <p className="error">{temperatureError}</p>
-          )}
-
-          {temperatureData && (
-            <div className="satellite-info">
-              <h4>Temperature data retrieved successfully</h4>
-              <p>
-                <strong>Annual mean temperature:</strong>{" "}
-                {Number(
-                  temperatureData.annual_mean_temperature_c
-                ).toFixed(2)} °C
-              </p>
-              <p>
-                <strong>Year:</strong> {temperatureData.year}
-              </p>
-              <p>
-                <strong>Source:</strong> ERA5-Land Monthly
-              </p>
-              <p>
-                <strong>Monthly images:</strong>{" "}
-                {temperatureData.monthly_images_used}
-              </p>
-              <p>
-                <strong>Spatial resolution:</strong>{" "}
-                {temperatureData.spatial_resolution_m} m
-              </p>
-              <p className="hint">
-                Climate reanalysis-derived temperature estimate.
-              </p>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={fetchSoilMoisture}
-            disabled={soilMoistureLoading}
-          >
-            {soilMoistureLoading
-              ? "Fetching soil moisture data..."
-              : "Fetch Soil Moisture Data"}
-          </button>
-
-          {soilMoistureError && (
-            <p className="error">{soilMoistureError}</p>
-          )}
-
-          {soilMoistureData && (
-            <div className="satellite-info">
-              <h4>Soil moisture data retrieved successfully</h4>
-              <p>
-                <strong>Surface soil moisture:</strong>{" "}
-                {Number(soilMoistureData.soil_moisture_pct).toFixed(2)}%
-              </p>
-              <p>
-                <strong>Year:</strong> {soilMoistureData.year}
-              </p>
-              <p>
-                <strong>Source:</strong> NASA SMAP L3 Radiometer
-              </p>
-              <p>
-                <strong>Observations used:</strong>{" "}
-                {soilMoistureData.observations_used}
-              </p>
-              <p>
-                <strong>Spatial resolution:</strong>{" "}
-                {soilMoistureData.spatial_resolution_m} m
-              </p>
-              <p>
-                <strong>Quality filter:</strong>{" "}
-                {soilMoistureData.quality_filter}
-              </p>
-              <p className="hint">
-                Satellite-derived surface volumetric soil moisture estimate.
-                This is a regional grid-cell estimate, not a direct
-                measurement of an individual farm plot.
-              </p>
-            </div>
-          )}
-
-          {/* NDVI input */}
-          <label>
-            NDVI (vegetation index)
-            <input
-              name="ndvi"
-              type="number"
-              step="any"
-              value={form.ndvi}
-              onChange={update}
-              min="-1"
-              max="1"
-              required
-            />
-          </label>
-
-          <p className="hint">
-            Fetch satellite NDVI, rainfall, temperature and surface
-            soil moisture to automatically populate these fields.
-            You can also enter values manually for a demonstration.
+        <main className="page">
+          <p className="notice">
+            Preliminary screening tool. Scores come from prototype rules that have not been
+            validated in the field. Confirm with a soil test before planting.
           </p>
 
-          <button type="submit" disabled={loading}>
-            {loading ? "Analyzing..." : "Analyze land"}
-          </button>
+          {view === "compare" ? (
+            <Compare
+              sites={sites}
+              onOpen={openSite}
+              onRemove={(id) => setSites((previous) => previous.filter((s) => s.id !== id))}
+              onClear={() => setSites([])}
+              onBack={() => setView("analyse")}
+            />
+          ) : (
+            <div className="grid">
+              <div className="col-main">
+                <section className="panel">
+                  <h2>Location</h2>
+                  <label className="plain" htmlFor="example">Try an example</label>
+                  <select id="example" value="" onChange={chooseExample}>
+                    <option value="">Choose a place to load and fetch its data</option>
+                    {EXAMPLES.map((example, index) => (
+                      <option key={example.name} value={index}>{example.name}</option>
+                    ))}
+                  </select>
 
-          {error && <p className="error">{error}</p>}
-        </form>
+                  <label className="plain" htmlFor="location">Location name</label>
+                  <input id="location" name="location" value={form.location} onChange={update} maxLength={200} />
 
-        {/* Suitability report */}
-        <section className="panel results">
-          <h3>Suitability report</h3>
-          <p className="muted">
-            Your analysis will appear here.
-          </p>
+                  <div className="two">
+                    {["latitude", "longitude"].map((name) => (
+                      <div key={name}>
+                        <label className="plain" htmlFor={name}>{name === "latitude" ? "Latitude" : "Longitude"}</label>
+                        <input
+                          id={name}
+                          name={name}
+                          type="number"
+                          step="any"
+                          value={form[name]}
+                          onChange={update}
+                          min={name === "latitude" ? -90 : -180}
+                          max={name === "latitude" ? 90 : 180}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <button type="button" className="textbtn spaced" onClick={useMyLocation}>Use my current location</button>
+                  {geoError && <p className="error">{geoError}</p>}
+                </section>
 
-          {!result && (
-            <div className="empty">
-              <div className="plant">✳</div>
-              <h4>Ready to analyze</h4>
-              <p>
-                Submit the land details to see a demonstration result.
-              </p>
-            </div>
-          )}
-
-          {result && (
-            <>
-              <div className="score">
-                <span>Demonstration score</span>
-                <strong>
-                  {result.prototype_score}
-                  <small>/100</small>
-                </strong>
-                <span className="category">
-                  {result.category} sample rating
-                </span>
+                <form className="panel" onSubmit={(event) => event.preventDefault()}>
+                  <div className="panel-head">
+                    <h2>Land data</h2>
+                    <button type="button" className="btn primary" onClick={() => fetchAll()} disabled={anyLoading || !validCoordinates(form)}>
+                      {anyLoading ? "Fetching..." : "Fetch all data"}
+                    </button>
+                  </div>
+                  <p className="hint">
+                    Fetch values from satellite and climate datasets, or type your own. Only NDVI
+                    describes your exact point. Soil pH is a model estimate, so a laboratory soil
+                    test is more reliable.
+                  </p>
+                  {KEYS.map((key) => (
+                    <DataRow
+                      key={key}
+                      field={key}
+                      value={form[key]}
+                      state={fetched[key] || {}}
+                      source={sourceOf(key)}
+                      score={data ? data.parameter_scores[DATASETS[key].reportKey] : null}
+                      explanation={data?.parameter_explanations?.[DATASETS[key].reportKey]}
+                      onChange={update}
+                      onFetch={() => fetchDataset(key)}
+                    />
+                  ))}
+                </form>
               </div>
 
-              <h4>{result.herb}</h4>
-              <p className="muted">{result.location}</p>
-
-              {satelliteData && (
-                <p className="hint">
-                  NDVI input sourced from Sentinel-2 satellite imagery.
-                </p>
-              )}
-
-              {rainfallData && (
-                <p className="hint">
-                  Rainfall input sourced from CHIRPS Daily data
-                  for {rainfallData.year}.
-                </p>
-              )}
-
-              {temperatureData && (
-                <p className="hint">
-                  Temperature input sourced from ERA5-Land Monthly
-                  data for {temperatureData.year}.
-                </p>
-              )}
-
-              {soilMoistureData && (
-                <p className="hint">
-                  Surface soil moisture input sourced from NASA SMAP
-                  data for {soilMoistureData.year}; approximately 9 km
-                  spatial resolution.
-                </p>
-              )}
-
-              <div className="parameters">
-                {Object.entries(result.parameter_scores).map(
-                  ([name, score]) => (
-                    <div className="parameter" key={name}>
-                      <div className="parameter-title">
-                        <span>{name.replaceAll("_", " ")}</span>
-                        <strong>{score}</strong>
-                      </div>
-
-                      <div className="bar">
-                        <div style={{ width: `${score}%` }} />
-                      </div>
-                    </div>
-                  )
-                )}
+              <div className="col-side">
+                <ScoreSummary
+                  report={report}
+                  weakest={weakest}
+                  onSave={saveSite}
+                  onPrint={printReport}
+                  savedNote={savedNote}
+                  onShowCompare={() => setView("compare")}
+                />
+                <LocationMap latitude={form.latitude} longitude={form.longitude} onSelect={pickOnMap} />
+                <section className="panel">
+                  <h2>How the score works</h2>
+                  <p className="plain-text">
+                    Soil pH counts 35%, annual rainfall 40% and average temperature 25%. Each is
+                    scored from 0 to 100 against a preferred range, then combined. Surface soil
+                    moisture and NDVI are shown for context and do not change the score.
+                    80 and above is high, 60 to 79.9 is moderate, and below 60 is low.
+                  </p>
+                </section>
               </div>
-
-              <p className="warning">{result.warning}</p>
-            </>
+            </div>
           )}
-        </section>
+        </main>
+
+        <footer className="footer">
+          OshadhiChain · Data: Sentinel-2, CHIRPS, ERA5-Land, NASA SMAP, OpenLandMap via Google Earth Engine
+        </footer>
       </div>
 
-      {/* Interactive geographical map */}
-      <LocationMap
-        latitude={form.latitude}
-        longitude={form.longitude}
-        location={form.location}
-      />
-
-      <footer>
-        OshadhiChain · Soil-to-shelf medicinal herb ecosystem
-      </footer>
-    </main>
+      {data && <Report form={form} data={data} sourceOf={sourceOf} />}
+    </>
   );
 }
 
