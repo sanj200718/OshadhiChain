@@ -1,98 +1,57 @@
-
 import React from "react";
-import {
-  MapContainer,
-  TileLayer,
-  Circle,
-  CircleMarker,
-  Popup,
-  useMap,
-} from "react-leaflet";
-
+import { MapContainer, TileLayer, Circle, CircleMarker, useMap, useMapEvents } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 import "./location.css";
 
-function MapUpdater({ latitude, longitude }) {
+const INDIA = [20.5937, 78.9629];
+
+function Recenter({ lat, lng }) {
   const map = useMap();
-
   React.useEffect(() => {
-    map.setView([latitude, longitude], 14);
-  }, [latitude, longitude, map]);
-
+    map.setView([lat, lng], map.getZoom());
+  }, [lat, lng, map]);
   return null;
 }
 
-function LocationMap({ latitude, longitude, location }) {
+function Click({ onSelect }) {
+  useMapEvents({
+    click(event) {
+      const { lat, lng } = event.latlng.wrap();
+      onSelect(lat, lng);
+    },
+  });
+  return null;
+}
+
+function LocationMap({ latitude, longitude, onSelect }) {
   const lat = Number(latitude);
   const lng = Number(longitude);
-
-  if (
-    !Number.isFinite(lat) ||
-    !Number.isFinite(lng) ||
-    lat < -90 ||
-    lat > 90 ||
-    lng < -180 ||
-    lng > 180
-  ) {
-    return <p className="map-error">Enter valid coordinates to display the map.</p>;
-  }
+  const valid =
+    String(latitude).trim() !== "" && String(longitude).trim() !== "" &&
+    Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
 
   return (
-    <section className="map-section">
-      <div className="map-heading">
-        <div>
-          <h3>Geographical Analysis</h3>
-          <p>Selected cultivation location and analysis area</p>
-        </div>
-        <span className="map-tag">500 m radius</span>
+    <section className="panel map-panel">
+      <h2>Map</h2>
+      <div className="map-box">
+        <MapContainer center={valid ? [lat, lng] : INDIA} zoom={valid ? 12 : 5} scrollWheelZoom className="location-map">
+          {valid && <Recenter lat={lat} lng={lng} />}
+          <Click onSelect={onSelect} />
+          <TileLayer
+            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+            url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+          />
+          {valid && (
+            <>
+              <Circle center={[lat, lng]} radius={500} pathOptions={{ color: "#2e6b3f", weight: 2, fillColor: "#2e6b3f", fillOpacity: 0.15 }} />
+              <CircleMarker center={[lat, lng]} radius={7} pathOptions={{ color: "#ffffff", weight: 2, fillColor: "#2e6b3f", fillOpacity: 1 }} />
+            </>
+          )}
+        </MapContainer>
       </div>
-
-      <MapContainer
-        center={[lat, lng]}
-        zoom={14}
-        scrollWheelZoom={true}
-        className="location-map"
-      >
-        <MapUpdater latitude={lat} longitude={lng} />
-
-        <TileLayer
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-        />
-
-        <Circle
-          center={[lat, lng]}
-          radius={500}
-          pathOptions={{
-            color: "#287a52",
-            fillColor: "#65b88b",
-            fillOpacity: 0.2,
-          }}
-        />
-
-        <CircleMarker
-          center={[lat, lng]}
-          radius={8}
-          pathOptions={{
-            color: "#ffffff",
-            weight: 3,
-            fillColor: "#176b43",
-            fillOpacity: 1,
-          }}
-        >
-          <Popup>
-            <strong>{location || "Selected location"}</strong>
-            <br />
-            Latitude: {lat}
-            <br />
-            Longitude: {lng}
-          </Popup>
-        </CircleMarker>
-      </MapContainer>
-
-      <p className="map-caption">
-        The circle represents the 500-metre area used for satellite NDVI
-        sampling around the selected coordinates.
+      <p className="hint">
+        Click the map to move the pin. The circle is the 500 m area used for NDVI;
+        the other datasets cover wider cells (5 to 11 km).
       </p>
     </section>
   );
