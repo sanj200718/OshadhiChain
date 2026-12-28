@@ -6,6 +6,7 @@ import NewBatch from "./pages/NewBatch.jsx";
 import Scan from "./pages/Scan.jsx";
 import Handoff from "./pages/Handoff.jsx";
 import Trace from "./pages/Trace.jsx";
+import QrPage from "./pages/QrPage.jsx";
 
 function Protected({ children }) {
   return getAuth() ? children : <Navigate to="/login" replace />;
@@ -40,6 +41,7 @@ export default function App() {
           <Route path="/" element={<Protected><Dashboard /></Protected>} />
           <Route path="/new" element={<Protected><NewBatch /></Protected>} />
           <Route path="/scan" element={<Protected><Scan /></Protected>} />
+          <Route path="/qr/:id" element={<Protected><QrPage /></Protected>} />
           <Route path="/handoff/:id" element={<Protected><Handoff /></Protected>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

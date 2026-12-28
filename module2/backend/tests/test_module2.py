@@ -4,7 +4,6 @@ import tempfile
 
 _tmp = tempfile.mkdtemp()
 os.environ["DB_URL"] = f"sqlite:///{_tmp}/test.db"
-os.environ["UPLOAD_DIR"] = f"{_tmp}/uploads"
 
 import pytest
 from fastapi.testclient import TestClient
@@ -115,7 +114,10 @@ def test_photo_replacement_detected(actors):
     bid = new_batch(col)
     db = SessionLocal()
     e = db.query(Handoff).filter_by(batch_id=bid, seq=0).first()
-    Image.new("RGB", (50, 50), "red").save(e.photo_path, "JPEG")
+    buf = io.BytesIO()
+    Image.new("RGB", (50, 50), "red").save(buf, "JPEG")
+    e.photo_data = buf.getvalue()          # someone swaps the stored photo
+    db.commit()
     db.close()
     assert c.get(f"/api/batches/{bid}/trace").json()["verdict"] == "TAMPERED"
 
@@ -141,3 +143,36 @@ def test_login_is_case_and_space_insensitive_and_repeatable():
         assert c.get("/api/batches", headers=h).status_code == 200
     assert c.post("/api/auth/register", data=dict(name="x", username="ROHAN", password="secret1", role="trader")).status_code == 409
     assert c.post("/api/auth/login", data=dict(username="rohan", password="wrong")).status_code == 401
+
+
+def test_photo_served_and_link_endpoint(actors):
+    bid = new_batch(actors[0])
+    p = c.get(f"/api/batches/{bid}/photo/0")
+    assert p.status_code == 200 and p.headers["content-type"] == "image/jpeg" and p.content[:2] == b"\xff\xd8"
+    assert c.get(f"/api/batches/{bid}/link").json()["trace_url"].endswith(f"/trace/{bid}")
+
+
+def test_database_url_normalised_for_hosts():
+    import importlib
+    from app import config
+    for given in ["postgres://u:p@h/db", "postgresql://u:p@h/db"]:
+        os.environ["DB_URL"] = given
+        importlib.reload(config)
+        assert config.DB_URL == "postgresql+psycopg2://u:p@h/db"
+    os.environ["DB_URL"] = f"sqlite:///{_tmp}/test.db"
+    importlib.reload(config)
+
+
+def test_public_url_autodetected(monkeypatch):
+    import importlib
+    from app import config
+    monkeypatch.delenv("FRONTEND_URL", raising=False)
+    monkeypatch.setenv("CODESPACE_NAME", "abc")
+    monkeypatch.setenv("GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN", "app.github.dev")
+    importlib.reload(config)
+    assert config.FRONTEND_URL == "https://abc-8000.app.github.dev"
+    monkeypatch.delenv("CODESPACE_NAME")
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://x.onrender.com/")
+    importlib.reload(config)
+    assert config.FRONTEND_URL == "https://x.onrender.com"
+    importlib.reload(config)

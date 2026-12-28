@@ -24,7 +24,10 @@ export default function Dashboard() {
             <Link to={`/trace/${b.batch_id}`} className="font-semibold text-leaf-700 underline">{b.batch_id}</Link>
             <p className="text-sm text-gray-600">{b.farmer} · {b.origin} · {b.stage} · {b.weight_kg} kg</p>
           </div>
-          {b.flagged && <span className="rounded bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800">⚠ flagged</span>}
+          <div className="flex flex-col items-end gap-1">
+            {b.flagged && <span className="rounded bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-800">⚠ flagged</span>}
+            <Link to={`/qr/${b.batch_id}`} className="text-sm text-leaf-700 underline">QR / link</Link>
+          </div>
         </div>
       ))}
     </div>

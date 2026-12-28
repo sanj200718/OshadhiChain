@@ -37,6 +37,7 @@ export const api = {
   createBatch: (o) => request("/batches", { method: "POST", body: form(o) }),
   summary: (id) => request(`/batches/${encodeURIComponent(id)}/summary`),
   handoff: (id, o) => request(`/batches/${encodeURIComponent(id)}/handoff`, { method: "POST", body: form(o) }),
+  link: (id) => request(`/batches/${encodeURIComponent(id)}/link`, { auth: false }),
   trace: (id) => request(`/batches/${encodeURIComponent(id)}/trace`, { auth: false }),
 };
 

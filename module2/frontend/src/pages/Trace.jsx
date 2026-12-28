@@ -46,7 +46,12 @@ export default function Trace() {
           </li>
         ))}
       </ol>
-      {getAuth() && <Link to={`/handoff/${d.batch_id}`} className="btn inline-block text-center">Record my handoff for this batch</Link>}
+      {getAuth() && (
+        <div className="grid grid-cols-2 gap-2">
+          <Link to={`/handoff/${d.batch_id}`} className="btn text-center">Record my handoff</Link>
+          <Link to={`/qr/${d.batch_id}`} className="btn-light text-center">QR / link</Link>
+        </div>
+      )}
     </div>
   );
 }

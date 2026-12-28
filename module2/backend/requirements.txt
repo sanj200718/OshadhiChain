@@ -9,4 +9,4 @@ imagehash
 numpy
 httpx
 pytest
-# psycopg2-binary   # uncomment when using PostgreSQL
+psycopg2-binary

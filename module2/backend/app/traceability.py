@@ -3,8 +3,6 @@ import datetime as dt
 import hashlib
 import io
 import json
-import os
-import uuid
 
 import imagehash
 import numpy as np
@@ -18,50 +16,58 @@ from .models import Batch, Handoff, User
 
 # ---------- photos ----------
 async def save_photo(file: UploadFile):
-    """Validate + store the photo. Returns (path, perceptual-hash, sha256-of-file)."""
+    """Validate + normalise the photo. Returns (jpeg_bytes, perceptual-hash, sha256)."""
     raw = await file.read()
+    if len(raw) > config.MAX_PHOTO_MB * 1024 * 1024:
+        raise HTTPException(413, f"Photo is larger than {config.MAX_PHOTO_MB} MB")
     try:
-        img = Image.open(io.BytesIO(raw))
-        img = img.convert("RGB")
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
         img.thumbnail((1600, 1600))
     except Exception:
         raise HTTPException(400, "Uploaded file is not a valid image")
-    os.makedirs(config.UPLOAD_DIR, exist_ok=True)
-    path = os.path.join(config.UPLOAD_DIR, f"{uuid.uuid4().hex}.jpg")
-    img.save(path, "JPEG", quality=85)
-    with open(path, "rb") as f:
-        sha = hashlib.sha256(f.read()).hexdigest()
-    return path, imagehash.phash(img), sha
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=85)
+    data = buf.getvalue()
+    return data, imagehash.phash(img), hashlib.sha256(data).hexdigest()
 
 
-def color_signature(path: str) -> np.ndarray:
+def color_signature(data: bytes) -> np.ndarray:
     """Normalised 4x4x4 RGB histogram - robust to angle changes, sensitive to different material."""
-    img = Image.open(path).convert("RGB").resize((128, 128))
+    img = Image.open(io.BytesIO(data)).convert("RGB").resize((128, 128))
     arr = np.asarray(img) // 64
     idx = arr[..., 0] * 16 + arr[..., 1] * 4 + arr[..., 2]
     hist = np.bincount(idx.ravel(), minlength=64).astype(float)
     return hist / hist.sum()
 
 
-def color_similarity(path_a: str, path_b: str) -> float:
-    return float(np.minimum(color_signature(path_a), color_signature(path_b)).sum())  # 1 = identical
+def color_similarity(a: bytes, b: bytes) -> float:
+    return float(np.minimum(color_signature(a), color_signature(b)).sum())  # 1 = identical
 
 
-def photo_mismatch(new_path, new_phash, prev: Handoff, first: Handoff):
-    """Compare the new photo with the previous AND the original harvest photo.
-    Returns (distance_to_previous, is_mismatch, detail). Flagged only when the photo
-    looks different by BOTH shape (pHash) and colour, against BOTH reference photos,
-    which keeps false alarms low when the angle/light changes."""
+def looks_different(distance: int, similarity: float, rule=None, limit=None, min_sim=None) -> bool:
+    """The single rule deciding 'these two photos are not the same material'.
+    Used by the app AND the calibration tool (which passes its own candidate values)."""
+    rule = rule or config.PHOTO_RULE
+    limit = config.PHOTO_HAMMING_LIMIT if limit is None else limit
+    min_sim = config.PHOTO_COLOR_MIN_SIM if min_sim is None else min_sim
+    shape_bad, color_bad = distance > limit, similarity < min_sim
+    return {"and": shape_bad and color_bad, "or": shape_bad or color_bad,
+            "color": color_bad, "shape": shape_bad}[rule]
+
+
+def photo_mismatch(new_data: bytes, new_phash, prev: Handoff, first: Handoff):
+    """Compare the new photo with the previous AND the original harvest photo; flag only if it
+    looks different from BOTH. Returns (distance_to_previous, is_mismatch, detail)."""
     results = []
     for ref in {prev.id: prev, first.id: first}.values():
         d = new_phash - imagehash.hex_to_hash(ref.photo_phash)
         try:
-            sim = color_similarity(new_path, ref.photo_path)
+            sim = color_similarity(new_data, ref.photo_data)
         except Exception:
             sim = 1.0
         results.append((d, sim))
     d_prev = new_phash - imagehash.hex_to_hash(prev.photo_phash)
-    bad = all(d > config.PHOTO_HAMMING_LIMIT and s < config.PHOTO_COLOR_MIN_SIM for d, s in results)
+    bad = all(looks_different(d, s) for d, s in results)
     best_d = min(d for d, _ in results)
     best_s = max(s for _, s in results)
     return d_prev, bad, f"shape distance {best_d}/64, colour similarity {best_s:.0%}"
@@ -84,12 +90,12 @@ def flag(code: str, message: str) -> dict:
     return {"code": code, "message": message}
 
 
-def add_event(db: Session, batch: Batch, user: User, stage, weight, location, notes, path, ph, sha) -> Handoff:
+def add_event(db: Session, batch: Batch, user: User, stage, weight, location, notes, data, ph, sha) -> Handoff:
     prev = batch.events[-1] if batch.events else None
     flags, dist = [], None
     if prev:
         first = batch.events[0]
-        dist, mismatch, detail = photo_mismatch(path, ph, prev, first)
+        dist, mismatch, detail = photo_mismatch(data, ph, prev, first)
         if mismatch:
             flags.append(flag("PHOTO_MISMATCH", f"Photo does not match earlier photos of this batch ({detail})"))
         change = (weight - prev.weight_kg) / prev.weight_kg * 100
@@ -101,7 +107,7 @@ def add_event(db: Session, batch: Batch, user: User, stage, weight, location, no
             flags.append(flag("OUT_OF_ORDER", f"{user.role} appears after {prev.actor_role} in the chain"))
     h = Handoff(batch_id=batch.id, seq=len(batch.events), actor_id=user.id, actor_name=user.name,
                 actor_role=user.role, stage=stage, weight_kg=weight, location=location, notes=notes,
-                photo_path=path, photo_phash=str(ph), photo_sha256=sha, photo_distance=dist,
+                photo_data=data, photo_phash=str(ph), photo_sha256=sha, photo_distance=dist,
                 flags=json.dumps(flags), timestamp=dt.datetime.now(dt.timezone.utc).isoformat(),
                 prev_hash=prev.hash if prev else "GENESIS")
     h.hash = block_hash(payload(h))
@@ -118,12 +124,10 @@ def verify_chain(events) -> list:
             problems.append(f"Record {e.seq}: link to the previous record is broken")
         if block_hash(payload(e)) != e.hash:
             problems.append(f"Record {e.seq}: data was modified after it was saved")
-        try:
-            with open(e.photo_path, "rb") as f:
-                if hashlib.sha256(f.read()).hexdigest() != e.photo_sha256:
-                    problems.append(f"Record {e.seq}: photo file was replaced")
-        except OSError:
-            problems.append(f"Record {e.seq}: photo file is missing")
+        if not e.photo_data:
+            problems.append(f"Record {e.seq}: photo is missing")
+        elif hashlib.sha256(e.photo_data).hexdigest() != e.photo_sha256:
+            problems.append(f"Record {e.seq}: photo was replaced")
         prev = e.hash
     return problems
 

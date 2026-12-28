@@ -30,8 +30,10 @@ export default function NewBatch() {
         <h1 className="text-xl font-bold">Batch created ✅</h1>
         <p className="font-mono text-lg">{done.batch_id}</p>
         <img src={`/api/batches/${done.batch_id}/qr`} alt="QR code" className="mx-auto w-64" />
-        <p className="text-sm text-gray-600">Print this QR and attach it to the batch. Every handler scans it at handoff.</p>
+        <a href={done.trace_url} className="block break-all rounded-lg bg-leaf-50 p-2 text-sm text-leaf-700 underline">{done.trace_url}</a>
+        <p className="text-sm text-gray-600">Print this QR and attach it to the batch. Every handler scans the same code at handoff. You can reopen it any time from the dashboard.</p>
         <button className="btn" onClick={() => window.print()}>🖨 Print QR</button>
+        <Link to={`/qr/${done.batch_id}`} className="btn-light inline-block">Copy / download / share link</Link>
         <Link to="/" className="btn-light inline-block">Back to dashboard</Link>
       </div>
     );

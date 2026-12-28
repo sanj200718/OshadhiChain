@@ -1,5 +1,5 @@
 import datetime as dt
-from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, Text
+from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, Text, LargeBinary
 from sqlalchemy.orm import relationship
 from .db import Base
 
@@ -39,7 +39,7 @@ class Handoff(Base):
     weight_kg = Column(Float)
     location = Column(String)
     notes = Column(Text, default="")
-    photo_path = Column(String)
+    photo_data = Column(LargeBinary)  # JPEG bytes stored in the DB (survives restarts on any host)
     photo_phash = Column(String)
     photo_sha256 = Column(String)
     photo_distance = Column(Integer, nullable=True)

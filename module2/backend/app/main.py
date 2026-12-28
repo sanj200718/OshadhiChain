@@ -6,6 +6,7 @@ import io
 import json
 import os
 import uuid
+import logging
 
 import qrcode
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
@@ -22,6 +23,8 @@ from .security import current_user, hash_pw, make_token, new_salt
 from .traceability import add_event, save_photo, serialize, verify_chain
 
 Base.metadata.create_all(engine)
+if config.SECRET == config.DEFAULT_SECRET:
+    logging.getLogger("uvicorn.error").warning("JWT_SECRET is not set - using an insecure default. Set it before deploying!")
 
 app = FastAPI(title="OshadhiChain - Module 2: QR Traceability")
 
@@ -79,13 +82,13 @@ async def create_batch(farmer_name: str = Form(...), origin_location: str = Form
         raise HTTPException(403, "Only collectors can create batches")
     if weight_kg <= 0:
         raise HTTPException(400, "Weight must be positive")
-    path, ph, sha = await save_photo(photo)
+    data, ph, sha = await save_photo(photo)
     b = Batch(id="OSH-" + uuid.uuid4().hex[:8].upper(), farmer_name=farmer_name,
               origin_location=origin_location, harvest_date=harvest_date, created_by=user.id)
     db.add(b)
     db.commit()
     db.refresh(b)
-    add_event(db, b, user, "harvested", weight_kg, origin_location, "", path, ph, sha)
+    add_event(db, b, user, "harvested", weight_kg, origin_location, "", data, ph, sha)
     return {"batch_id": b.id, "trace_url": f"{config.FRONTEND_URL}/trace/{b.id}"}
 
 
@@ -101,6 +104,14 @@ def my_batches(user: User = Depends(current_user), db: Session = Depends(get_db)
                     "stage": last.stage, "weight_kg": last.weight_kg, "handoffs": len(b.events),
                     "flagged": any(json.loads(e.flags) for e in b.events)})
     return out
+
+
+@app.get("/api/batches/{batch_id}/link")
+def link(batch_id: str, db: Session = Depends(get_db)):
+    """The exact address stored inside the QR code (for copy / share)."""
+    if not db.get(Batch, batch_id):
+        raise HTTPException(404, "Batch not found")
+    return {"batch_id": batch_id, "trace_url": f"{config.FRONTEND_URL}/trace/{batch_id}"}
 
 
 @app.get("/api/batches/{batch_id}/qr")
@@ -136,8 +147,8 @@ async def handoff(batch_id: str, stage: str = Form(...), weight_kg: float = Form
         raise HTTPException(400, "Weight must be positive")
     if b.events[-1].actor_id == user.id and user.role != "collector":
         raise HTTPException(400, "You already hold this batch - hand it to the next person first")
-    path, ph, sha = await save_photo(photo)
-    h = add_event(db, b, user, stage.strip(), weight_kg, location.strip(), notes.strip(), path, ph, sha)
+    data, ph, sha = await save_photo(photo)
+    h = add_event(db, b, user, stage.strip(), weight_kg, location.strip(), notes.strip(), data, ph, sha)
     flags = json.loads(h.flags)
     return {"status": "FLAGGED" if flags else "OK", **serialize(h)}
 
@@ -159,9 +170,9 @@ def trace(batch_id: str, db: Session = Depends(get_db)):
 @app.get("/api/batches/{batch_id}/photo/{seq}")
 def photo(batch_id: str, seq: int, db: Session = Depends(get_db)):
     e = db.query(Handoff).filter_by(batch_id=batch_id, seq=seq).first()
-    if not e or not os.path.exists(e.photo_path):
+    if not e or not e.photo_data:
         raise HTTPException(404, "Photo not found")
-    return FileResponse(e.photo_path, media_type="image/jpeg")
+    return Response(e.photo_data, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
 
 # ---------------- serve the built React app (production) ----------------
