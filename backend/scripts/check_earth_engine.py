@@ -1,39 +1,35 @@
-﻿import ee
+"""
+Smoke test for every Earth Engine lookup. Run it once on your own machine
+after `earthengine authenticate`:
 
-ee.Initialize(project="oshadhichain")
+    cd backend && python scripts/check_earth_engine.py [latitude longitude]
 
-point = ee.Geometry.Point([79.1325, 12.9165])
+It prints each result so you can see the real values and any error.
+"""
+import sys
+import time
+from pathlib import Path
 
-images = (
-    ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
-    .filterBounds(point)
-    .filterDate("2026-01-01", "2026-03-01")
-    .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 30))
-)
+sys.path.insert(0, str(Path(__file__).parents[1]))
+import gee  # noqa: E402
 
-def mask_clouds(image):
-    scl = image.select("SCL")
-    mask = (
-        scl.neq(3)
-        .And(scl.neq(8))
-        .And(scl.neq(9))
-        .And(scl.neq(10))
-        .And(scl.neq(11))
-    )
-    return image.updateMask(mask)
+lat, lng = (float(v) for v in sys.argv[1:3]) if len(sys.argv) >= 3 else (12.9165, 79.1325)
+plot = ((lng - 0.001, lat - 0.001), (lng + 0.001, lat - 0.001), (lng + 0.001, lat + 0.001), (lng - 0.001, lat + 0.001))
 
-composite = images.map(mask_clouds).median()
-
-ndvi = composite.normalizedDifference(
-    ["B8", "B4"]
-).rename("NDVI")
-
-result = ndvi.reduceRegion(
-    reducer=ee.Reducer.mean(),
-    geometry=point.buffer(500),
-    scale=10,
-    maxPixels=1000000
-).getInfo()
-
-print("Sentinel-2 images:", images.size().getInfo())
-print("Real satellite NDVI near Vellore:", result.get("NDVI"))
+gee.init_earth_engine()
+checks = [
+    ("climate (Aug sowing)", lambda: gee.climate(lat, lng, 8)),
+    ("soil (point)", lambda: gee.soil(lat, lng, None)),
+    ("soil (drawn plot)", lambda: gee.soil(lat, lng, plot)),
+    ("terrain", lambda: gee.terrain(lat, lng, None)),
+    ("ndvi (drawn plot)", lambda: gee.ndvi(lat, lng, plot)),
+    ("soil moisture", lambda: gee.soil_moisture(lat, lng, 2025)),
+]
+for name, run in checks:
+    started = time.time()
+    try:
+        result = run()
+        result = {k: v for k, v in result.items() if k not in ("monthly", "seasons", "warning", "status")}
+        print(f"OK   {name} ({time.time() - started:.1f}s): {result}")
+    except Exception as exc:  # show everything, this is a diagnostic
+        print(f"FAIL {name} ({time.time() - started:.1f}s): {type(exc).__name__}: {exc}")

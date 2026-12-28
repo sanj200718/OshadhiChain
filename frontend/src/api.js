@@ -29,3 +29,23 @@ export function validCoordinates({ latitude, longitude }) {
   const inRange = (text, limit) => String(text).trim() !== "" && Math.abs(Number(text)) <= limit;
   return inRange(latitude, 90) && inRange(longitude, 180);
 }
+
+// Place search uses OpenStreetMap's public Nominatim service (light use only).
+export async function searchPlaces(query, signal) {
+  const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=${encodeURIComponent(query)}`;
+  let response;
+  try {
+    response = await fetch(url, { signal, headers: { Accept: "application/json" } });
+  } catch (err) {
+    if (err.name === "AbortError") throw err;
+    throw new Error("Place search is unavailable. Enter coordinates or click the map instead.");
+  }
+  if (!response.ok) throw new Error("Place search is unavailable. Enter coordinates or click the map instead.");
+  const rows = await response.json();
+  return rows.map((row) => ({
+    name: row.display_name.split(",").slice(0, 3).join(",").trim(),
+    full: row.display_name,
+    latitude: Number(row.lat),
+    longitude: Number(row.lon),
+  }));
+}
